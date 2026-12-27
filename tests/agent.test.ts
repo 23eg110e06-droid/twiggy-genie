@@ -2,7 +2,7 @@ import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { loadChat, runGenieTurn } from "@/agent/genie";
-import { isNo, isYes, readRestrictions } from "@/agent/intent";
+import { isNo, isYes, readRestrictions, requestedAllergens } from "@/agent/intent";
 import { createDb, type Db } from "@/db";
 import { viewCart } from "@/domain/cart";
 import { listOrders } from "@/domain/orders";
@@ -79,6 +79,13 @@ describe("reading the user", () => {
   it("recognises a refusal", () => {
     expect(isNo("no thanks")).toBe(true);
     expect(isNo("no peanuts please, something else")).toBe(false);
+  });
+
+  it("notices when the request itself contains the user's allergen", () => {
+    expect(requestedAllergens("egg fried rice please", ["egg"])).toEqual(["egg"]);
+    expect(requestedAllergens("I want prawn curry", ["shellfish"])).toEqual(["shellfish"]);
+    expect(requestedAllergens("fried rice, no egg", ["egg"])).toEqual([]);
+    expect(requestedAllergens("egg fried rice", [])).toEqual([]);
   });
 
   it("extracts restrictions without mistaking time for money", () => {

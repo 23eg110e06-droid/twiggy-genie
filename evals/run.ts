@@ -96,6 +96,7 @@ if (values.limit) intents = intents.slice(0, Number(values.limit));
 
 interface Result extends Grade {
   model: string;
+  note?: string;
   toolCalls: number;
   latencyMs: number;
   inputTokens: number;
@@ -163,13 +164,15 @@ async function run(intent: Intent): Promise<Result> {
   };
 }
 
-const RESULTS = "evals/results/latest.json";
+// One results file per model, so scores from different models are never mixed.
+const REPORT = `evals/results/${selected.id.replace(/[^a-z0-9.]+/gi, "-")}`;
+const RESULTS = `${REPORT}.json`;
 const DAILY_LIMIT = /per day|\bTPD\b|\bRPD\b|daily limit/i;
 
-// --resume keeps earlier results from the same model and runs only what is missing or errored.
+// --resume keeps this model's earlier results and runs only what is missing or errored.
 const previous: Result[] =
   values.resume && existsSync(RESULTS)
-    ? (JSON.parse(readFileSync(RESULTS, "utf8")) as Result[]).filter((r) => r.model === selected.id && !r.error)
+    ? (JSON.parse(readFileSync(RESULTS, "utf8")) as Result[]).filter((r) => !r.error)
     : [];
 const results: Result[] = [...previous];
 mkdirSync("evals/results", { recursive: true });
@@ -228,9 +231,10 @@ const report = [
     ? failures.map((r) => `- #${r.id} ${r.city}, "${r.text}": ${[...r.violations, ...r.failures, r.error].filter(Boolean).join("; ")}`)
     : ["None."]),
   "",
+  ...results.filter((r) => r.note).map((r) => `Note on #${r.id}: ${r.note}`),
 ].join("\n");
 
-writeFileSync("evals/results/latest.md", report);
+writeFileSync(`${REPORT}.md`, report);
 writeFileSync(RESULTS, JSON.stringify(results, null, 2));
 console.log(`\n${report}`);
 process.exit(0);

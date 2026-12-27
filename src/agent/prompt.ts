@@ -15,9 +15,11 @@ export function systemPrompt(input: {
   cart: CartView;
   restrictions: Restrictions;
   usual: { dish_id: string; name: string; restaurant_name: string; times_ordered: number }[];
+  /** Allergens the current message asks for. */
+  conflicts: string[];
   now: Date;
 }): string {
-  const { user, cart, restrictions, usual, now } = input;
+  const { user, cart, restrictions, usual, conflicts, now } = input;
   const { time, meal } = mealTime(now);
   const cartText = cart.items.length
     ? `${cart.restaurant_name}: ${cart.items.map((i) => `${i.quantity}x ${i.name} [${i.dish_id}] ₹${i.unit_price} spice ${i.spice_level}`).join("; ")}. Total ₹${cart.total}.`
@@ -30,7 +32,11 @@ Name: ${user.name}. City: ${user.city}. Diet: ${user.diet}. Allergies: ${user.al
 Extra restrictions said in this chat: ${restrictions.allergens.join(", ") || "none"}${restrictions.diet ? `; diet ${restrictions.diet}` : ""}${restrictions.maxTotal && restrictions.maxTotal < NO_LIMIT ? `; order total at most ₹${restrictions.maxTotal}` : ""}.
 Cart now: ${cartText}
 Usual orders: ${usual.map((u) => `${u.name} [${u.dish_id}] from ${u.restaurant_name} (${u.times_ordered}x)`).join("; ") || "none yet"}.
-Time in India: ${time} (${meal}).
+Time in India: ${time} (${meal}).${
+    conflicts.length
+      ? `\nIMPORTANT: this message asks for something with ${conflicts.join(", ")}, which they are allergic to. Begin your reply by saying you cannot order it for that reason.`
+      : ""
+  }
 
 HOW TO ORDER
 1. Facts come only from tools. Never invent dishes, ids, prices or delivery times.

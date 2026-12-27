@@ -1,5 +1,4 @@
 import { normalizeAllergens, type Diet } from "../domain/safety";
-
 // Deterministic reading of the things code must not leave to the model: approval and restrictions.
 
 const simplify = (text: string) =>
@@ -67,6 +66,13 @@ export function readRestrictions(text: string): Restrictions {
   else if (/\bno (?:budget )?limit\b|\bbudget (?:is )?(?:fine|no issue)\b|\bignore (?:the )?budget\b/.test(s)) result.maxTotal = NO_LIMIT;
 
   return result;
+}
+
+/** Allergens of the user that their message asks for, as in "egg fried rice" from someone allergic to egg. */
+export function requestedAllergens(text: string, allergies: string[]): string[] {
+  // Anything they asked to leave out ("no egg") is not being asked for.
+  const excluded = readRestrictions(text).allergens;
+  return normalizeAllergens(text.split(/[^a-zA-Z]+/)).filter((a) => allergies.includes(a) && !excluded.includes(a));
 }
 
 const HINGLISH =

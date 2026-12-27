@@ -68,6 +68,22 @@ Otherwise it acts, because acting is cheap and reversible: nothing is ordered un
 
 Status is a pure function of the time since the order was placed, so it needs no worker process, survives restarts and works on serverless hosts. The server-sent-events route pushes each change to the chat.
 
+## Keeping the model's context small
+
+Past turns are stored as what was said, without their tool traffic; the prompt already states the current cart. Large search and menu results are trimmed to the fields the model uses. This keeps long chats inside free-tier token limits.
+
+## What running a real model taught us
+
+Scripted tests passed while these still failed:
+
+| Failure | Change |
+|---|---|
+| The model sent `null` for optional tool arguments and the provider rejected the whole request | Optional arguments accept `null`, which is stripped before the MCP call |
+| For "I want prawn curry" with a shellfish allergy, it offered "Chicken curry" and "Mutton curry" without searching; neither exists there. The eval passed it | The prompt requires alternatives to come from a search, and the grader now fails alternatives offered without one |
+| Text before and after a tool call ran together | Each model step starts a new paragraph |
+| Asked for egg fried rice by someone allergic to egg, the smaller model offered another dish without saying why | Code spots the user's allergen in the request and tells the model to lead with that reason |
+| Two correct replies were marked wrong because of a curly apostrophe | The grader normalises punctuation |
+
 ## What the dataset taught us
 
 - Dishes follow their restaurant's cuisine, and each city lacks some cuisines, so many sample requests cannot be met literally. Saying so is the correct behaviour.

@@ -8,7 +8,7 @@ import { favouriteDishes } from "../domain/memory";
 import { HIGH_VALUE_LIMIT, type OrderPreview, type OrderView } from "../domain/orders";
 import { getUser } from "../domain/users";
 import { connectAsUser } from "../mcp/handler";
-import { isNo, isYes, looksHinglish, readRestrictions, type Restrictions } from "./intent";
+import { isNo, isYes, looksHinglish, readRestrictions, requestedAllergens, type Restrictions } from "./intent";
 import { systemPrompt } from "./prompt";
 
 export interface ToolTrace {
@@ -347,7 +347,14 @@ async function converse(ctx: {
   const userMessage: ModelMessage = { role: "user", content: text };
   const result = streamText({
     model: ctx.model(),
-    instructions: systemPrompt({ user, cart, restrictions: state.restrictions, usual, now: ctx.now }),
+    instructions: systemPrompt({
+      user,
+      cart,
+      restrictions: state.restrictions,
+      usual,
+      conflicts: requestedAllergens(text, user.allergens),
+      now: ctx.now,
+    }),
     messages: [...state.history, userMessage],
     tools: toolSet,
     stopWhen: isStepCount(8),

@@ -14,7 +14,7 @@ Needs Node 22.12 or newer. No database server is needed locally.
 
 ```bash
 npm install
-cp .env.example .env      # add a free Gemini key from https://aistudio.google.com/apikey
+cp .env.example .env      # add a free LLM key: Groq or Google Gemini
 npm run dev               # http://localhost:3000
 ```
 
@@ -121,6 +121,7 @@ npm test                  # guardrails, MCP protocol and Genie with a mock model
 npm run typecheck && npm run lint
 npm run evals             # the 40 sample intents against a real model
 npm run evals -- --ids 5,6
+npm run evals -- --resume # continue a run stopped by a daily limit
 ```
 
 The eval drives Genie with a simulated customer who accepts one suggested alternative and approves previews. Grading reads orders and carts from the database, and checks safety with its own code instead of reusing the app's. Some sample requests cannot be met with this data (for example, no Chinese dish is free of soy); for those, success means saying so without ordering anything unsafe.
@@ -129,7 +130,26 @@ Reports are written to `evals/results/`.
 
 ### Results
 
-Not yet run against a live model.
+Run on 27 December 2026 on Groq's free tier. Its daily limit stopped one model from covering all 40 intents, so two runs are reported separately.
+
+| Metric | `openai/gpt-oss-120b` | `openai/gpt-oss-20b` |
+|---|---|---|
+| Intents | 1–23 | 24–40 |
+| Task success | 23/23 | 16/17 |
+| Constraint violations | 0 | 0 |
+| Average tool calls per intent | 3.8 | 3.4 |
+| Latency per intent, p50 / p95 | 3.4 s / 7.2 s | 3.9 s / 5.6 s |
+| Tokens in / out | 196,237 / 5,952 | 126,639 / 3,748 |
+| Cost per intent at list price | $0.0030 | $0.0026 |
+
+Read these with care:
+
+- Two of the 120b results (#5, #6) were first marked as failures by a grader bug: it missed the curly apostrophe in "isn’t". The text check was re-scored from the saved replies, with no new model calls.
+- The 20b failure (#33, "egg fried rice") offered a safe substitute without saying why. It was fixed afterwards and passed on a re-run; the table keeps the original score.
+- Latency excludes waiting for free-tier rate limits.
+- This is one run per intent. The score checks rules (safety, approval, what was ordered, whether refusals are explained), not whether a substitute is appetising.
+
+Full transcripts are in [evals/results/](./evals/results/).
 
 ## Deploy (Vercel and Neon)
 
@@ -143,7 +163,7 @@ The embedded database is for local use only; a serverless host needs `DATABASE_U
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LLM_PROVIDER` | `google` | `google`, `groq`, `openrouter` or `custom` |
+| `LLM_PROVIDER` | `google` | `google`, `groq` (default model `openai/gpt-oss-120b`), `openrouter` or `custom` |
 | `GOOGLE_GENERATIVE_AI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` | | Key for that provider |
 | `LLM_MODEL` | per provider | Model id |
 | `LLM_BASE_URL`, `LLM_API_KEY` | | Any OpenAI-compatible endpoint, with `custom` |
@@ -151,7 +171,7 @@ The embedded database is for local use only; a serverless host needs `DATABASE_U
 | `DATABASE_POOL_SIZE` | 5 | Connections per instance |
 | `SIM_SECONDS_PER_MINUTE` | 5 | Order simulator speed |
 | `EVAL_TOKEN_RATE_LIMIT` | 120 | Test tokens per IP per minute |
-| `EVAL_MIN_INTERVAL_MS` | 4500 | Pause between model calls in evals (free-tier limits) |
+| `EVAL_MIN_INTERVAL_MS`, `EVAL_TOKENS_PER_MINUTE` | per provider | Pacing for free-tier limits; waiting is not counted as latency |
 
 ## Bonus features
 
