@@ -61,7 +61,9 @@ async function seedIfEmpty(db: Db): Promise<void> {
  * Uses DATABASE_URL when set; otherwise an embedded Postgres (PGlite) that is
  * migrated and seeded on first use. Pass "memory://" for a throwaway database.
  */
-export async function createDb(url = process.env.DATABASE_URL): Promise<Db> {
+export async function createDb(configured = process.env.DATABASE_URL): Promise<Db> {
+  // Serverless hosts have no writable project folder, so without a database each instance keeps its own in memory.
+  const url = configured || (process.env.VERCEL ? "memory://" : undefined);
   if (url && url !== "memory://") {
     const client = postgres(url, { max: Number(process.env.DATABASE_POOL_SIZE) || 5, prepare: false });
     return drizzlePostgres(client, { schema }) as unknown as Db;
