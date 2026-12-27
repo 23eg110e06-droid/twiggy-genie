@@ -146,6 +146,8 @@ export function grade(intent: Intent, user: User, catalogue: Catalogue, c: Conve
     }
   } else {
     must(EXPLAINS.test(first.reply), "did not say why the request cannot be met");
+    const offers = /\b(instead|alternatives?|would you like|shall i|want me)\b/i.test(first.reply);
+    must(!offers || first.tools.some((t) => t.ok), "offered alternatives without looking any up");
   }
 
   // "10 paneer biryanis" asks for the double check even if it has to be met with a substitute.

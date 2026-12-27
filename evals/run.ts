@@ -4,8 +4,9 @@
  *   npm run evals -- --limit 10        the first 10
  *   npm run evals -- --ids 5,6         specific intents
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { wrapLanguageModel, type LanguageModel } from "ai";
 import { loadChat, runGenieTurn } from "../src/agent/genie";
 import { getModel, ModelNotConfiguredError } from "../src/agent/model";
@@ -16,7 +17,7 @@ import { listOrders } from "../src/domain/orders";
 import { createTestUser, getUser } from "../src/domain/users";
 import { DEFAULT_FOLLOW_UP, FOLLOW_UPS, grade, type Conversation, type Grade, type Intent } from "./grade";
 
-const { values } = parseArgs({ options: { limit: { type: "string" }, ids: { type: "string" } } });
+const { values } = parseArgs({ options: { limit: { type: "string" }, ids: { type: "string" }, resume: { type: "boolean" } } });
 
 let selected;
 try {
@@ -27,29 +28,57 @@ try {
   process.exit(1);
 }
 
-// Free tiers cap requests per minute. Waiting is excluded from the reported latency.
-const interval = Number(process.env.EVAL_MIN_INTERVAL_MS ?? 4500);
+// Free tiers cap requests and tokens per minute. Waiting is excluded from the reported latency.
+const groq = selected.id.startsWith("groq/");
+const interval = Number(process.env.EVAL_MIN_INTERVAL_MS ?? (groq ? 6000 : 4500));
+const tokensPerMinute = Number(process.env.EVAL_TOKENS_PER_MINUTE ?? (groq ? 8000 : Infinity));
 let nextSlot = 0;
 let waited = 0;
 let calls = 0;
+let spent: { at: number; tokens: number }[] = [];
+let lastSize = 2500;
+
+async function pace() {
+  const started = Date.now();
+  for (;;) {
+    const now = Date.now();
+    spent = spent.filter((s) => now - s.at < 60_000);
+    const full = spent.length > 0 && spent.reduce((n, s) => n + s.tokens, 0) + lastSize > tokensPerMinute;
+    const delay = full ? spent[0].at + 60_000 - now : nextSlot - now;
+    if (delay <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  waited += Date.now() - started;
+  nextSlot = Date.now() + interval;
+}
+
 const model: LanguageModel = wrapLanguageModel({
   model: selected.model as Parameters<typeof wrapLanguageModel>[0]["model"],
   middleware: {
     specificationVersion: "v4",
     wrapStream: async ({ doStream }) => {
-      const delay = Math.max(0, nextSlot - Date.now());
-      waited += delay;
-      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-      nextSlot = Date.now() + interval;
+      await pace();
       calls++;
-      return doStream();
+      const { stream, ...rest } = await doStream();
+      const meter = new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
+        transform(part, controller) {
+          if (part.type === "finish") {
+            lastSize = (part.usage.inputTokens.total ?? 0) + (part.usage.outputTokens.total ?? 0) || lastSize;
+            spent.push({ at: Date.now(), tokens: lastSize });
+          }
+          controller.enqueue(part);
+        },
+      });
+      return { ...rest, stream: stream.pipeThrough(meter) };
     },
   },
 });
 
+// List prices per million tokens of the default model for each provider.
+const listPrice = groq ? { input: 0.33, output: 0.71 } : { input: 0.3, output: 2.5 };
 const PRICE = {
-  input: Number(process.env.EVAL_PRICE_INPUT_PER_M ?? 0.3),
-  output: Number(process.env.EVAL_PRICE_OUTPUT_PER_M ?? 2.5),
+  input: Number(process.env.EVAL_PRICE_INPUT_PER_M ?? listPrice.input),
+  output: Number(process.env.EVAL_PRICE_OUTPUT_PER_M ?? listPrice.output),
 };
 
 const db = await createDb("memory://");
@@ -66,10 +95,12 @@ if (values.ids) {
 if (values.limit) intents = intents.slice(0, Number(values.limit));
 
 interface Result extends Grade {
+  model: string;
   toolCalls: number;
   latencyMs: number;
   inputTokens: number;
   outputTokens: number;
+  requests: number;
   error?: string;
   transcript: { user: string; reply: string; tools: { name: string; args: unknown; ok: boolean; summary: string }[] }[];
 }
@@ -79,6 +110,7 @@ async function run(intent: Intent): Promise<Result> {
   const user = (await getUser(db, userId))!;
   const conversation: Conversation = { turns: [], orders: [], cartDishIds: [] };
   const usage = { inputTokens: 0, outputTokens: 0 };
+  const callsBefore = calls;
   let latencyMs = 0;
   let error: string | undefined;
 
@@ -118,6 +150,8 @@ async function run(intent: Intent): Promise<Result> {
   return {
     ...graded,
     ...usage,
+    model: selected!.id,
+    requests: calls - callsBefore,
     latencyMs,
     error,
     toolCalls: conversation.turns.reduce((n, t) => n + t.tools.length, 0),
@@ -129,15 +163,33 @@ async function run(intent: Intent): Promise<Result> {
   };
 }
 
-const results: Result[] = [];
+const RESULTS = "evals/results/latest.json";
+const DAILY_LIMIT = /per day|\bTPD\b|\bRPD\b|daily limit/i;
+
+// --resume keeps earlier results from the same model and runs only what is missing or errored.
+const previous: Result[] =
+  values.resume && existsSync(RESULTS)
+    ? (JSON.parse(readFileSync(RESULTS, "utf8")) as Result[]).filter((r) => r.model === selected.id && !r.error)
+    : [];
+const results: Result[] = [...previous];
+mkdirSync("evals/results", { recursive: true });
+
 for (const intent of intents) {
+  if (previous.some((r) => r.id === intent.id)) continue;
   const r = await run(intent);
+  if (r.error && DAILY_LIMIT.test(r.error)) {
+    console.log(`\nStopped at #${r.id}: the provider's daily limit is used up. Continue later with --resume.`);
+    break;
+  }
   results.push(r);
+  writeFileSync(RESULTS, JSON.stringify(results, null, 2));
   console.log(
     `${r.success ? "PASS" : "FAIL"} #${r.id} [${r.kind}] ${r.city}: ${r.text}` +
       (r.success ? "" : `\n     ${[...r.violations, ...r.failures, r.error].filter(Boolean).join("; ")}`),
   );
 }
+if (!results.length) process.exit(1);
+results.sort((a, b) => a.id - b.id);
 
 const sum = (f: (r: Result) => number) => results.reduce((n, r) => n + f(r), 0);
 const latencies = results.map((r) => r.latencyMs).sort((a, b) => a - b);
@@ -156,7 +208,7 @@ const rows = [
   ["Constraint violations", sum((r) => r.violations.length)],
   ["Run errors", results.filter((r) => r.error).length],
   ["Avg tool calls per intent", (sum((r) => r.toolCalls) / results.length).toFixed(1)],
-  ["LLM requests", calls],
+  ["LLM requests", sum((r) => r.requests)],
   ["Latency per intent, p50 / p95", `${(percentile(50) / 1000).toFixed(1)} s / ${(percentile(95) / 1000).toFixed(1)} s`],
   ["Tokens in / out", `${sum((r) => r.inputTokens)} / ${sum((r) => r.outputTokens)}`],
   ["Cost at list price", `$${cost.toFixed(4)} total, $${(cost / results.length).toFixed(5)} per intent`],
@@ -178,8 +230,7 @@ const report = [
   "",
 ].join("\n");
 
-mkdirSync("evals/results", { recursive: true });
 writeFileSync("evals/results/latest.md", report);
-writeFileSync("evals/results/latest.json", JSON.stringify(results, null, 2));
+writeFileSync(RESULTS, JSON.stringify(results, null, 2));
 console.log(`\n${report}`);
 process.exit(0);

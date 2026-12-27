@@ -1,7 +1,7 @@
 import { createGoogle } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import type { LanguageModel } from "ai";
+import { defaultSettingsMiddleware, wrapLanguageModel, type LanguageModel } from "ai";
 
 const PROVIDERS = {
   google: {
@@ -12,7 +12,15 @@ const PROVIDERS = {
   groq: {
     keyVar: "GROQ_API_KEY",
     model: "openai/gpt-oss-120b",
-    create: (apiKey: string, id: string): LanguageModel => createGroq({ apiKey })(id),
+    create: (apiKey: string, id: string): LanguageModel => {
+      const model = createGroq({ apiKey })(id);
+      if (!id.startsWith("openai/gpt-oss")) return model;
+      // Tool routing needs little reasoning, and the free tier counts every token.
+      return wrapLanguageModel({
+        model,
+        middleware: defaultSettingsMiddleware({ settings: { providerOptions: { groq: { reasoningEffort: "low" } } } }),
+      });
+    },
   },
   openrouter: {
     keyVar: "OPENROUTER_API_KEY",

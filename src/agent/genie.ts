@@ -55,16 +55,29 @@ export interface TurnResult {
 const HISTORY_LIMIT = 30;
 const emptyState = (): ChatState => ({ history: [], transcript: [], restrictions: { allergens: [] }, pending: null });
 
+/** Earlier turns keep only what was said: tool traffic is large, and the prompt already carries the cart. */
+function compact(history: ModelMessage[]): ModelMessage[] {
+  const latest = history.findLastIndex((m) => m.role === "user");
+  return history.flatMap<ModelMessage>((m, i) => {
+    if (i >= latest || m.role === "user") return [m];
+    if (m.role !== "assistant") return [];
+    const said =
+      typeof m.content === "string" ? m.content : m.content.map((p) => (p.type === "text" ? p.text : "")).join("");
+    return said ? [{ role: "assistant", content: said }] : [];
+  });
+}
+
 export async function loadChat(db: Db, userId: string): Promise<ChatState> {
   const [row] = await db.select().from(chats).where(eq(chats.userId, userId));
   return (row?.state as ChatState | undefined) ?? emptyState();
 }
 
 async function saveChat(db: Db, userId: string, state: ChatState) {
+  const history = compact(state.history);
   // Cut at a user message so a tool result never loses its tool call.
-  let start = Math.max(0, state.history.length - HISTORY_LIMIT);
-  while (start < state.history.length && state.history[start].role !== "user") start++;
-  const trimmed = { ...state, history: state.history.slice(start), transcript: state.transcript.slice(-40) };
+  let start = Math.max(0, history.length - HISTORY_LIMIT);
+  while (start < history.length && history[start].role !== "user") start++;
+  const trimmed = { ...state, history: history.slice(start), transcript: state.transcript.slice(-40) };
   await db.insert(chats).values({ userId, state: trimmed }).onConflictDoUpdate({ target: chats.userId, set: { state: trimmed } });
 }
 
@@ -111,7 +124,42 @@ function parseError(text: string): Record<string, unknown> {
   }
 }
 
+/** Some models send null for arguments they mean to leave out, so optional ones must accept it. */
+function nullableOptionals(schema: { properties?: Record<string, unknown>; required?: string[] }) {
+  const required = new Set(schema.required);
+  const properties = Object.entries(schema.properties ?? {}).map(([key, value]) => [
+    key,
+    required.has(key) ? value : { anyOf: [value, { type: "null" }] },
+  ]);
+  return { ...schema, type: "object" as const, properties: Object.fromEntries(properties) };
+}
+
 type Run = ReturnType<typeof toolRunner>;
+
+type Row = Record<string, unknown>;
+const pick = (row: Row, keys: string[]) => Object.fromEntries(keys.map((k) => [k, row[k]]));
+
+/** Drops what the model does not need from large results; free tiers count every token. */
+function forModel(name: string, data: Row): Row {
+  const dish = (d: Row) => pick(d, ["dish_id", "name", "price", "spice_level", "veg_type", "rating", "eta_minutes"]);
+  if (name === "search_restaurants") {
+    const found = (data.restaurants as (Row & { dishes: Row[] })[]).map((r) => ({
+      ...pick(r, ["restaurant_id", "name", "cuisine", "rating"]),
+      dishes: r.dishes.map(dish),
+    }));
+    if (found.length) return { restaurants: found };
+    return { restaurants: [], ...pick(data, ["hidden_for_safety", "hidden_reasons", "closed_matches", "available_cuisines"]) };
+  }
+  if (name === "get_menu") {
+    const dishes = data.dishes as Row[];
+    return {
+      restaurant: data.restaurant,
+      dishes: dishes.filter((d) => d.orderable).map(dish),
+      not_orderable_for_this_user: dishes.filter((d) => !d.orderable).length,
+    };
+  }
+  return data;
+}
 
 function approvalLine(preview: OrderPreview, hinglish: boolean): string {
   const high = preview.requires_high_value_confirmation;
@@ -255,11 +303,12 @@ async function converse(ctx: {
   let unseen = false;
 
   const call = async (name: string, args: Record<string, unknown>) => {
-    const merged = { ...args };
+    const merged = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== null));
     if (name === "search_restaurants" || name === "add_to_cart" || name === "preview_order") {
-      if (allergens.length) merged.exclude_allergens = [...new Set([...((args.exclude_allergens as string[]) ?? []), ...allergens])];
+      if (allergens.length) merged.exclude_allergens = [...new Set([...((merged.exclude_allergens as string[]) ?? []), ...allergens])];
       if (diet) merged.diet = diet;
     }
+    if (name === "search_restaurants") merged.limit ??= 3;
     if (name === "preview_order" && maxTotal) merged.max_total = maxTotal;
     const result = await run(name, merged);
     if (!result.ok) return result.data;
@@ -275,7 +324,7 @@ async function converse(ctx: {
       const { confirmation_id: _hidden, expires_at: _expiry, ...visible } = result.data;
       return { ...visible, shown_to_user: true };
     }
-    return result.data;
+    return forModel(name, result.data);
   };
 
   const { tools: available } = await ctx.client.listTools();
@@ -286,7 +335,9 @@ async function converse(ctx: {
         t.name,
         tool({
           description: t.description,
-          inputSchema: jsonSchema<Record<string, unknown>>(t.inputSchema as Parameters<typeof jsonSchema>[0]),
+          inputSchema: jsonSchema<Record<string, unknown>>(
+            nullableOptionals(t.inputSchema) as Parameters<typeof jsonSchema>[0],
+          ),
           execute: (args) => call(t.name, args),
         }),
       ]),
@@ -307,7 +358,9 @@ async function converse(ctx: {
   });
 
   for await (const part of result.stream) {
-    if (part.type === "text-delta") say(part.text);
+    // Text from separate model steps would otherwise run together.
+    if (part.type === "text-start" && turn.reply && !turn.reply.endsWith("\n")) say("\n\n");
+    else if (part.type === "text-delta") say(part.text);
     else if (part.type === "error") throw part.error;
   }
   const usage = await result.usage;
