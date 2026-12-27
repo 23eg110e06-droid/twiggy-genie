@@ -151,6 +151,15 @@ describe("Genie approval gate", () => {
     expect(await s.orders()).toMatchObject([{ total: 3430 }]);
   });
 
+  it("does not turn the default budget into a hard limit", async () => {
+    const s = await session({ budget: 400 });
+    const turn = await s.say(
+      "ten dosas",
+      scripted({ call: "add_to_cart", args: { dish_id: "D0001", quantity: 10 } }, { call: "preview_order", args: { max_total: 400 } }),
+    );
+    expect(turn.preview).toMatchObject({ total: 3430, requires_high_value_confirmation: true });
+  });
+
   it("previews even when the model forgets to", async () => {
     const s = await session();
     const turn = await s.say("a dosa", scripted({ call: "add_to_cart", args: { dish_id: "D0001" } }, { say: "Added." }));

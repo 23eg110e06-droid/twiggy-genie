@@ -309,7 +309,11 @@ async function converse(ctx: {
       if (diet) merged.diet = diet;
     }
     if (name === "search_restaurants") merged.limit ??= 3;
-    if (name === "preview_order" && maxTotal) merged.max_total = maxTotal;
+    if (name === "preview_order") {
+      // The default budget only warns. Models tend to pass it as a hard limit.
+      if (merged.max_total === user.budget) delete merged.max_total;
+      if (maxTotal) merged.max_total = maxTotal;
+    }
     const result = await run(name, merged);
     if (!result.ok) return result.data;
 
